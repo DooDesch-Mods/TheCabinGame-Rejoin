@@ -312,7 +312,7 @@ class NexusReleaseTests(unittest.TestCase):
             release.publish_github()
         output.assert_not_called()
 
-    def test_workflow_release_is_manual_and_draft_has_no_push_upload(self):
+    def test_workflow_release_runs_on_tag_or_manual_and_draft_has_no_push_upload(self):
         import yaml
         class Loader(yaml.SafeLoader):
             pass
@@ -320,7 +320,10 @@ class NexusReleaseTests(unittest.TestCase):
         root = TOOLS.parent
         workflow = yaml.load((root / '.github/workflows/nexus-release.yml').read_text(), Loader=Loader)
         draft_workflow = yaml.load((root / '.github/workflows/nexus-draft.yml').read_text(), Loader=Loader)
-        self.assertEqual(workflow['jobs']['release']['if'], "github.event_name == 'workflow_dispatch'")
+        self.assertEqual(workflow['jobs']['release']['if'], "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')")
+        self.assertEqual(workflow['on']['push']['tags'], ['v*'])
+        preflight = next(step for step in workflow['jobs']['release']['steps'] if step.get('name', '').startswith('Preflight'))
+        self.assertIn('merge-base --is-ancestor', preflight['run'])
         self.assertEqual(workflow['on']['workflow_dispatch']['inputs']['resume_nexus']['default'], 'false')
         target = next(step for step in workflow['jobs']['release']['steps'] if step.get('id') == 'target')
         self.assertEqual(target['env']['RELEASE_PHASE'], "${{ inputs.resume_nexus && 'nexus_only' || 'github' }}")

@@ -2,11 +2,12 @@ name: Release Rejoin and update Nexus
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
       publish_nexus:
-        description: Update the existing Nexus Main File (inspect Nexus before retry)
+        description: Manual retry only - update the existing Nexus Main File (inspect Nexus first)
         type: boolean
         default: false
       resume_nexus:
@@ -34,23 +35,51 @@ jobs:
       - name: Validate normal mod archive and accepted overlay files
         run: python tools/package.py
   release:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: check
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v7.0.0
         with:
           python-version: '3.13'
+      - name: Preflight - tag shape, default branch and version
+        if: github.event_name == 'push'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          # The v* trigger is a glob and also matches v1.2, vNext or v1.2.3-rc1.
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Release tag must be exactly vX.Y.Z, got '$TAG'."
+            exit 1
+          fi
+          # A tag on a feature branch would publish a version nobody can rebuild from the default branch.
+          git fetch --no-tags origin "$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+          if ! git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"; then
+            echo "::error::Tag $TAG is not on $DEFAULT_BRANCH. Merge first, then tag the commit on $DEFAULT_BRANCH."
+            exit 1
+          fi
+          # The accepted payload carries the version, so the tag has to name the version already in the repository.
+          VERSION=$(python -c "import sys; sys.path.insert(0, 'tools'); import package; print(package.CONFIG['version'])")
+          if [ "v$VERSION" != "$TAG" ]; then
+            echo "::error::Tag $TAG differs from the repository version $VERSION."
+            exit 1
+          fi
+          echo "info: tag $TAG is on $DEFAULT_BRANCH and matches the repository version"
       - name: Require local proof and disclosed release preparation
         run: python tools/package.py --release
       - name: Bind exact GitHub release or resume Nexus
         id: target
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH_NEXUS: ${{ inputs.publish_nexus }}
+          # A tag push uploads to Nexus whenever the mod page is configured; a manual run only on request.
+          PUBLISH_NEXUS: ${{ inputs.publish_nexus || (github.event_name == 'push' && vars.NEXUS_MOD_ID != '' && vars.NEXUS_FILE_GROUP_ID != '') }}
           RELEASE_PHASE: ${{ inputs.resume_nexus && 'nexus_only' || 'github' }}
           NEXUS_MOD_ID: ${{ vars.NEXUS_MOD_ID }}
           NEXUS_FILE_GROUP_ID: ${{ vars.NEXUS_FILE_GROUP_ID }}
